@@ -10,6 +10,7 @@ RUN chmod +x mvnw
 RUN ./mvnw dependency:go-offline -B
 
 COPY src src
+COPY uploads uploads
 
 RUN ./mvnw clean package -DskipTests -B
 
