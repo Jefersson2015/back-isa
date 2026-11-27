@@ -85,6 +85,7 @@ public class PedidoController {
             detalle.setPedido(pedidoGuardado);
             detalle.setProducto(producto);
             detalle.setCantidad(item.getCantidad());
+            detalle.setTalla(item.getTalla());
             detalle.setPrecioUnitario(producto.getPrecio());
             detalle.setSubtotal(producto.getPrecio() * item.getCantidad());
 

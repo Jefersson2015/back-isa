@@ -23,6 +23,7 @@ public class PedidoDetalle {
     private Integer cantidad;
     private Double subtotal;
     private Double precioUnitario;
+    private String talla;
 
     public Double getPrecioUnitario() {
         return precioUnitario;
@@ -71,4 +72,8 @@ public class PedidoDetalle {
     public void setSubtotal(Double subtotal) {
         this.subtotal = subtotal;
     }
+
+    public String getTalla() { return talla;}
+
+    public void setTalla(String talla) { this.talla = talla;}
 }
