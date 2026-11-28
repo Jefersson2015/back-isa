@@ -1,5 +1,8 @@
+
 package com.elite.elitebackend.config;
 
+import com.elite.elitebackend.model.Usuario;
+import com.elite.elitebackend.repository.UsuarioRepository;
 import com.elite.elitebackend.util.JwtUtil;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
@@ -7,12 +10,14 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
-import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
@@ -20,39 +25,62 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     @Autowired
     private JwtUtil jwtUtil;
 
-    @Override
-    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
-            throws ServletException, IOException {
+    @Autowired
+    private UsuarioRepository usuarioRepository;
 
-        // 1. Obtener el header Authorization
+    @Override
+    protected void doFilterInternal(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain
+    ) throws ServletException, IOException {
+
         String authHeader = request.getHeader("Authorization");
 
-        // 2. Si no hay header o no empieza con "Bearer ", pasar al siguiente filtro
         if (authHeader == null || !authHeader.startsWith("Bearer ")) {
             filterChain.doFilter(request, response);
             return;
         }
 
-        // 3. Extraer el token (quitar "Bearer ")
         String token = authHeader.substring(7);
 
         try {
-            // 4. Validar el token y extraer datos
             String username = jwtUtil.extraerUsername(token);
-            String rol = jwtUtil.extraerRol(token);
 
-            // 5. Si es válido, establecer la autenticación en Spring Security
-            if (username != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                UsernamePasswordAuthenticationToken authToken =
-                        new UsernamePasswordAuthenticationToken(username, null, new ArrayList<>());
-                SecurityContextHolder.getContext().setAuthentication(authToken);
+            if (username != null &&
+                    SecurityContextHolder.getContext().getAuthentication() == null) {
+
+                Usuario usuario = usuarioRepository
+                        .findByUsername(username)
+                        .orElse(null);
+
+                if (usuario != null && usuario.getRoll() != null) {
+
+                    String rol = usuario.getRoll()
+                            .trim()
+                            .toUpperCase(Locale.ROOT);
+
+                    if (rol.equals("ADMIN") || rol.equals("CLIENTE")) {
+
+                        UsernamePasswordAuthenticationToken authToken =
+                                new UsernamePasswordAuthenticationToken(
+                                        usuario.getUsername(),
+                                        null,
+                                        List.of(
+                                                new SimpleGrantedAuthority("ROLE_" + rol)
+                                        )
+                                );
+
+                        SecurityContextHolder.getContext()
+                                .setAuthentication(authToken);
+                    }
+                }
             }
+
         } catch (Exception e) {
-            // Token inválido o expirado - no establecer autenticación
-            System.out.println("Token inválido: " + e.getMessage());
+            SecurityContextHolder.clearContext();
         }
 
-        // 6. Continuar con la cadena de filtros
         filterChain.doFilter(request, response);
     }
 }

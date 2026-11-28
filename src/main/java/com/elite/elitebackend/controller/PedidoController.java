@@ -1,3 +1,4 @@
+
 package com.elite.elitebackend.controller;
 
 import com.elite.elitebackend.model.*;
@@ -5,12 +6,14 @@ import com.elite.elitebackend.repository.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Sort;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.core.Authentication;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -31,113 +34,422 @@ public class PedidoController {
     @Autowired
     private ProductoRepository productoRepository;
 
-    // Estados que puede tener un pedido
     private static final List<String> ESTADOS_VALIDOS =
-            List.of("pendiente", "pagado", "enviado", "entregado", "cancelado");
+            List.of("pendiente", "pagado", "enviado",
+                    "entregado", "cancelado");
 
-    // Lista todos los pedidos, del más reciente al más antiguo
+    // Obtener el usuario autenticado mediante JWT
+    private Usuario obtenerUsuario(Authentication authentication) {
+
+        if (authentication == null || !authentication.isAuthenticated()) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "Debes iniciar sesion"
+            );
+        }
+
+        return usuarioRepository
+                .findByUsername(authentication.getName())
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.UNAUTHORIZED,
+                        "Usuario no encontrado"
+                ));
+    }
+
+    // Comprobar si el usuario es administrador
+    private boolean esAdministrador(Usuario usuario) {
+        return "admin".equalsIgnoreCase(usuario.getRoll());
+    }
+
+    // Listar todos los pedidos: solo administrador
     @GetMapping
-    public List<Pedido> listar() {
-        return pedidoRepository.findAll(Sort.by(Sort.Direction.DESC, "fecha"));
+    public List<Pedido> listar(Authentication authentication) {
+
+        Usuario usuario = obtenerUsuario(authentication);
+
+        if (!esAdministrador(usuario)) {
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Acceso exclusivo para administradores"
+            );
+        }
+
+        return pedidoRepository.findAll(
+                Sort.by(Sort.Direction.DESC, "fecha")
+        );
     }
 
+    // Consultar un pedido propio o como administrador
     @GetMapping("/{id}")
-    public Pedido buscarPorId(@PathVariable Integer id) {
-        return pedidoRepository.findById(id).orElse(null);
+    public Pedido buscarPorId(
+            @PathVariable Integer id,
+            Authentication authentication
+    ) {
+
+        Usuario usuario = obtenerUsuario(authentication);
+
+        Pedido pedido = pedidoRepository.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Pedido no encontrado"
+                ));
+
+        if (!esAdministrador(usuario) &&
+                !usuario.getId().equals(pedido.getUsuario().getId())) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "No tienes permiso para consultar este pedido"
+            );
+        }
+
+        return pedido;
     }
 
+    // Crear un pedido
     @Transactional
     @PostMapping
-    public Pedido crear(@RequestBody PedidoRequest request) {
-        System.out.println("=== CREANDO PEDIDO ===");
-        System.out.println("ID Usuario: " + request.getIdUsuario());
-        System.out.println("Total: " + request.getTotal());
-        System.out.println("Items: " + request.getItems().size());
+    public Pedido crear(
+            @RequestBody PedidoRequest request,
+            Authentication authentication
+    ) {
 
-        // 1. Buscar el usuario
-        Usuario usuario = usuarioRepository.findById(request.getIdUsuario())
-                .orElseThrow(() -> new RuntimeException("Usuario no encontrado: " + request.getIdUsuario()));
+        // Identificar al usuario desde el token JWT
+        Usuario usuario = obtenerUsuario(authentication);
 
-        // 2. Crear el pedido
+        // Impedir pedidos a nombre de otros usuarios
+        if (request.getIdUsuario() != null &&
+                !usuario.getId().equals(request.getIdUsuario())) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "No puedes crear pedidos para otro usuario"
+            );
+        }
+
+        // Validar datos obligatorios de envio
+        String[] datosObligatorios = {
+                request.getNombreCompleto(),
+                request.getCorreo(),
+                request.getDocumento(),
+                request.getTelefono(),
+                request.getDepartamento(),
+                request.getMunicipio(),
+                request.getDireccion(),
+                request.getBarrio()
+        };
+
+        for (String dato : datosObligatorios) {
+
+            if (dato == null || dato.isBlank() ||
+                    dato.length() > 255) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Completa correctamente los datos de envio"
+                );
+            }
+        }
+
+        if (!request.getCorreo().matches(
+                "^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$")) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Correo electronico no valido"
+            );
+        }
+
+        if (request.getInformacionAdicional() != null &&
+                request.getInformacionAdicional().length() > 255) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "La informacion adicional es demasiado larga"
+            );
+        }
+
+        if (request.getItems() == null ||
+                request.getItems().isEmpty()) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "El carrito esta vacio"
+            );
+        }
+
+        // Validar productos y cantidades antes de procesarlos
+        for (ItemCarrito item : request.getItems()) {
+
+            if (item == null ||
+                    item.getIdProducto() == null ||
+                    item.getIdProducto() <= 0 ||
+                    item.getCantidad() <= 0) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Producto o cantidad no valida"
+                );
+            }
+
+            if (item.getTalla() == null ||
+                    item.getTalla().isBlank()) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Debes seleccionar una talla"
+                );
+            }
+        }
+
+        // Crear pedido
         Pedido pedido = new Pedido();
+
         pedido.setUsuario(usuario);
-        pedido.setTotal(request.getTotal());
+        pedido.setTotal(0.0);
         pedido.setEstado("pendiente");
         pedido.setFecha(LocalDateTime.now());
 
-        // 3. Guardar pedido para obtener el ID
+        // Guardar datos de envio
+        pedido.setNombreCompleto(request.getNombreCompleto());
+        pedido.setCorreo(request.getCorreo());
+        pedido.setDocumento(request.getDocumento());
+        pedido.setTelefono(request.getTelefono());
+        pedido.setDepartamento(request.getDepartamento());
+        pedido.setMunicipio(request.getMunicipio());
+        pedido.setDireccion(request.getDireccion());
+        pedido.setBarrio(request.getBarrio());
+        pedido.setInformacionAdicional(
+                request.getInformacionAdicional()
+        );
+
         Pedido pedidoGuardado = pedidoRepository.save(pedido);
-        System.out.println("Pedido guardado con ID: " + pedidoGuardado.getId());
 
-        // 4. Crear los detalles del pedido
         List<PedidoDetalle> detalles = new ArrayList<>();
-        for (ItemCarrito item : request.getItems()) {
-            Producto producto = productoRepository.findById(item.getIdProducto())
-                    .orElseThrow(() -> new RuntimeException("Producto no encontrado: " + item.getIdProducto()));
 
-            // Validación de stock ANTES de descontar
-            if (producto.getStock() < item.getCantidad()) {
-                throw new RuntimeException("Stock insuficiente para: " + producto.getNombre() +
-                        ". Disponible: " + producto.getStock() + ", Solicitado: " + item.getCantidad());
+        double totalCalculado = 0.0;
+
+        // Procesar productos en orden de ID
+        List<ItemCarrito> itemsOrdenados =
+                new ArrayList<>(request.getItems());
+
+        itemsOrdenados.sort(
+                java.util.Comparator.comparing(
+                        ItemCarrito::getIdProducto
+                )
+        );
+
+        for (ItemCarrito item : itemsOrdenados) {
+
+            // Bloquear el producto durante la actualizacion
+            Producto producto = productoRepository
+                    .buscarPorIdConBloqueo(item.getIdProducto())
+                    .orElseThrow(() -> new ResponseStatusException(
+                            HttpStatus.NOT_FOUND,
+                            "Producto no encontrado"
+                    ));
+
+            // Validar stock
+            if (producto.getStock() == null ||
+                    producto.getStock() < item.getCantidad()) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.CONFLICT,
+                        "Stock insuficiente para: " +
+                                producto.getNombre()
+                );
             }
 
+            // Validar precio
+            if (producto.getPrecio() == null ||
+                    !Double.isFinite(producto.getPrecio()) ||
+                    producto.getPrecio() <= 0) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Precio no valido para: " +
+                                producto.getNombre()
+                );
+            }
+
+            // Validar talla disponible
+            String tallaSeleccionada = item.getTalla().trim();
+
+            boolean tallaValida =
+                    producto.getTallas() != null &&
+                            Arrays.stream(producto.getTallas().split(","))
+                                    .map(String::trim)
+                                    .anyMatch(talla ->
+                                            talla.equalsIgnoreCase(
+                                                    tallaSeleccionada
+                                            )
+                                    );
+
+            if (!tallaValida) {
+
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Talla no disponible para: " +
+                                producto.getNombre()
+                );
+            }
+
+            // Calcular subtotal desde la base de datos
+            double subtotal =
+                    producto.getPrecio() * item.getCantidad();
+
+            totalCalculado += subtotal;
+
+            if (!Double.isFinite(totalCalculado)) {
+                throw new ResponseStatusException(
+                        HttpStatus.BAD_REQUEST,
+                        "Total del pedido no valido"
+                );
+            }
+
+            // Crear detalle
             PedidoDetalle detalle = new PedidoDetalle();
+
             detalle.setPedido(pedidoGuardado);
             detalle.setProducto(producto);
             detalle.setCantidad(item.getCantidad());
-            detalle.setTalla(item.getTalla());
+            detalle.setTalla(tallaSeleccionada);
             detalle.setPrecioUnitario(producto.getPrecio());
-            detalle.setSubtotal(producto.getPrecio() * item.getCantidad());
+            detalle.setSubtotal(subtotal);
 
             detalles.add(detalle);
 
-            // Descontar stock
-            producto.setStock(producto.getStock() - item.getCantidad());
+            // Descontar inventario
+            producto.setStock(
+                    producto.getStock() - item.getCantidad()
+            );
+
             productoRepository.save(producto);
-            System.out.println("Producto: " + producto.getNombre() + " - Stock actualizado: " + producto.getStock());
         }
 
-        // 6. Guardar detalles
+        // Comprobar que el total mostrado al cliente sigue vigente
+        if (request.getTotal() == null ||
+                !Double.isFinite(request.getTotal()) ||
+                Math.abs(request.getTotal() - totalCalculado) > 0.01) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.CONFLICT,
+                    "El total del pedido ha cambiado. Actualiza el carrito"
+            );
+        }
+
+        // Guardar detalles y total calculado
         pedidoDetalleRepository.saveAll(detalles);
-        System.out.println("Detalles guardados: " + detalles.size());
 
         pedidoGuardado.setDetalles(detalles);
-        return pedidoGuardado;
+        pedidoGuardado.setTotal(totalCalculado);
+
+        return pedidoRepository.save(pedidoGuardado);
     }
 
-    // PUT /api/pedidos/{id}/estado   body: {"estado": "pagado"}
-    // Permite al administrador confirmar manualmente un pedido y avanzar su estado.
+    // Cambiar estado: solo administrador
     @Transactional
     @PutMapping("/{id}/estado")
-    public Pedido cambiarEstado(@PathVariable Integer id, @RequestBody Map<String, String> body) {
-        String nuevoEstado = body.get("estado");
+    public Pedido cambiarEstado(
+            @PathVariable Integer id,
+            @RequestBody Map<String, String> body,
+            Authentication authentication
+    ) {
 
-        if (nuevoEstado == null || !ESTADOS_VALIDOS.contains(nuevoEstado)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Estado no valido: " + nuevoEstado);
+        Usuario usuario = obtenerUsuario(authentication);
+
+        if (!esAdministrador(usuario)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.FORBIDDEN,
+                    "Solo el administrador puede cambiar estados"
+            );
         }
 
-        Pedido pedido = pedidoRepository.findById(id)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Pedido no encontrado: " + id));
+        String nuevoEstado = body.get("estado");
+
+        if (nuevoEstado == null ||
+                !ESTADOS_VALIDOS.contains(nuevoEstado)) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Estado no valido"
+            );
+        }
+
+        Pedido pedido = pedidoRepository
+                .buscarPorIdConBloqueo(id)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Pedido no encontrado"
+                ));
 
         String estadoActual = pedido.getEstado();
 
-        if ("cancelado".equals(estadoActual)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Un pedido cancelado no se puede modificar");
-        }
-        if ("entregado".equals(estadoActual) && "cancelado".equals(nuevoEstado)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Un pedido entregado no se puede cancelar");
+        // Evitar procesar dos veces el mismo estado
+        if (nuevoEstado.equals(estadoActual)) {
+            return pedido;
         }
 
-        // Si se cancela, los productos vuelven al inventario
+        // Validar el flujo de estados
+        boolean cambioPermitido = switch (estadoActual) {
+
+            case "pendiente" ->
+                    nuevoEstado.equals("pagado") ||
+                            nuevoEstado.equals("cancelado");
+
+            case "pagado" ->
+                    nuevoEstado.equals("enviado") ||
+                            nuevoEstado.equals("cancelado");
+
+            case "enviado" ->
+                    nuevoEstado.equals("entregado");
+
+            default -> false;
+        };
+
+        if (!cambioPermitido) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "No se puede cambiar de " +
+                            estadoActual + " a " + nuevoEstado
+            );
+        }
+
+        // Devolver inventario si se cancela el pedido
         if ("cancelado".equals(nuevoEstado)) {
-            for (PedidoDetalle detalle : pedido.getDetalles()) {
-                Producto producto = detalle.getProducto();
-                producto.setStock(producto.getStock() + detalle.getCantidad());
+
+            List<PedidoDetalle> detallesOrdenados =
+                    new ArrayList<>(pedido.getDetalles());
+
+            detallesOrdenados.sort(
+                    java.util.Comparator.comparing(
+                            detalle -> detalle.getProducto().getId()
+                    )
+            );
+
+            for (PedidoDetalle detalle : detallesOrdenados) {
+
+                Producto producto = productoRepository
+                        .buscarPorIdConBloqueo(
+                                detalle.getProducto().getId()
+                        )
+                        .orElseThrow(() -> new ResponseStatusException(
+                                HttpStatus.NOT_FOUND,
+                                "Producto no encontrado"
+                        ));
+
+                producto.setStock(
+                        producto.getStock() + detalle.getCantidad()
+                );
+
                 productoRepository.save(producto);
             }
         }
 
         pedido.setEstado(nuevoEstado);
+
         return pedidoRepository.save(pedido);
     }
 }
